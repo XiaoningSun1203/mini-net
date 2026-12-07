@@ -1,0 +1,165 @@
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <cstdio>
+#include <iostream>
+
+int main()
+{
+    // step 1: create TCP socket object
+    // domain/type/protocol
+    int listenFd = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (listenFd == -1)
+    {
+        perror("socket");
+        return 1;
+    }
+    std::cout << "Socket created successfully, listenFd = "
+    << listenFd << std::endl;
+
+    // step 2: bind, 指定 IP and Port
+    struct sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    // htons=host to network(short),why?网络字节序统一采用大端序，而你的 iMac 使用小端序。
+    addr.sin_port = htons(8080);
+    // 转换IP地址 presentation To network,它将人类可读的 IP 地址字符串转换为网络字节序的二进制地址
+    int res = inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if(res != 1)
+    {
+        if (res == -1)
+        {
+            perror("inet_pton");
+        }
+        if (res == 0)
+        {
+            std::cerr << "IP address is invalid" << std::endl;
+        }
+        close(listenFd);
+        return 1;
+    }
+
+    const sockaddr* bindAddress = reinterpret_cast<const sockaddr*>(&addr);
+    if (-1 == bind(listenFd, bindAddress, sizeof(addr)))
+    {
+        perror("bind");
+        close(listenFd);
+        return 1;
+    }
+    std::cout << "Socket bound successfully to 127.0.0.1:8080" << std::endl;
+
+    // step 3: listen
+    if (-1 == listen(listenFd, 128))
+    {
+        perror("listen");
+        close(listenFd);
+        return 1;
+    }
+    std::cout << "Server is listening on 127.0.0.1:8080" << std::endl;
+
+    // step 4: wait for connection from client
+    std::cout << "Waiting for client connect ..." << std::endl;
+    struct sockaddr_in clientAddr{};
+    socklen_t clientAddrLen = sizeof(clientAddr);
+
+    int connectionFd = accept(
+        listenFd,
+        reinterpret_cast<sockaddr*>(&clientAddr),
+        &clientAddrLen
+    );
+
+    if (connectionFd == -1)
+    {
+        perror("accept");
+        close(listenFd);
+        return 1;
+    }
+    std::cout << "Client connect success, connectionFd = "
+    << connectionFd << std::endl;
+
+    // step 5: 从 clientAddr 中解析客户端 IP 和 port
+    char clientIP[INET_ADDRSTRLEN] {};
+    // 将 IP 地址从二进制转换成人类可读字符串
+    const char* result = inet_ntop(
+        AF_INET,
+        &clientAddr.sin_addr,
+        clientIP,
+        sizeof(clientIP)
+    );
+    uint16_t clientPort = ntohs(clientAddr.sin_port);
+
+    if (result == nullptr)
+    {
+        perror("parse client IP");
+        close(connectionFd);
+        close(listenFd);
+        return 1;
+    }
+    std::cout << "clientIP =" << clientIP << std::endl;
+    std::cout << "clientPort = " << clientPort << std::endl;
+
+    char buffer[20];
+    while (true)
+    {
+        // recv()是阻塞接收
+        ssize_t recvSize = recv(connectionFd, buffer, sizeof(buffer), 0);
+        if (recvSize == -1)
+        {
+            perror("recv");
+            break;
+        }
+        if (recvSize == 0)
+        {
+            std::cout << "client is close, leave the recv loop now." << std::endl;
+            break;
+        }
+        if (recvSize > 0)
+        {
+            // print
+            std::cout << "recv size = " << recvSize << std::endl;
+            std::cout.write(buffer, recvSize);
+
+            // echo
+            ssize_t totalSend = 0;
+            while(true)
+            {
+                ssize_t bufferRemainSize = recvSize - totalSend;  // 15 - 10
+                ssize_t sendSize = send(
+                    connectionFd,
+                    buffer + totalSend,
+                    bufferRemainSize,
+                    0
+                    );
+                if (sendSize == -1)
+                {
+                    perror("send");
+                    close(connectionFd);
+                    close(listenFd);
+                    return 1;
+                }
+                if (sendSize == 0)
+                {
+                    std::cout << "send size = 0" << std::endl;
+                    close(connectionFd);
+                    close(listenFd);
+                    return 1;
+                }
+
+                totalSend += sendSize;
+                if (sendSize == bufferRemainSize)
+                {
+                    std::cout << "All the recv had been sended" << std::endl;
+                    break;
+                }
+                std::cout << "partial send, bufferRemainSize = "
+                << bufferRemainSize - sendSize << std::endl;
+            }
+        }
+    }
+
+    close(connectionFd);
+    close(listenFd);
+
+    return 0;
+}
