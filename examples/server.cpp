@@ -47,7 +47,7 @@ int main()
         close(listenFd);
         return 1;
     }
-    std::cout << "Socket bound successfully to 127.0.0.1:8080" << std::endl;
+    std::cout << "Socket bind successfully to 127.0.0.1:8080" << std::endl;
 
     // step 3: listen
     if (-1 == listen(listenFd, 128))
@@ -68,6 +68,12 @@ int main()
         reinterpret_cast<sockaddr*>(&clientAddr),
         &clientAddrLen
     );
+
+    int kernelRecvBufferSize = 0;
+    socklen_t len = sizeof(kernelRecvBufferSize);
+    getsockopt(connectionFd, SOL_SOCKET, SO_RCVBUF, &kernelRecvBufferSize, &len);
+    std::cout << "Kernel Receive buffer size: "
+          << kernelRecvBufferSize << std::endl;
 
     if (connectionFd == -1)
     {
@@ -99,11 +105,17 @@ int main()
     std::cout << "clientIP =" << clientIP << std::endl;
     std::cout << "clientPort = " << clientPort << std::endl;
 
-    char buffer[20];
+    // recv() / send()
+    // recv 一条消息，然后原样发送出去。
+    char buffer[1024];
     while (true)
     {
         // recv()是阻塞接收
-        ssize_t recvSize = recv(connectionFd, buffer, sizeof(buffer), 0);
+        size_t recvSize = recv(connectionFd,
+            buffer,
+            sizeof(buffer),
+            0
+        );
         if (recvSize == -1)
         {
             perror("recv");
@@ -119,18 +131,19 @@ int main()
             // print
             std::cout << "recv size = " << recvSize << std::endl;
             std::cout.write(buffer, recvSize);
+            std::cout << std::endl;
 
             // echo
-            ssize_t totalSend = 0;
-            while(true)
+            size_t totalSend = 0;
+            while(totalSend < recvSize)
             {
-                ssize_t bufferRemainSize = recvSize - totalSend;  // 15 - 10
+                ssize_t bufferRemainSize = recvSize - totalSend;
                 ssize_t sendSize = send(
                     connectionFd,
                     buffer + totalSend,
                     bufferRemainSize,
                     0
-                    );
+                );
                 if (sendSize == -1)
                 {
                     perror("send");
