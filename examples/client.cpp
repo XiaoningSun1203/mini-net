@@ -140,7 +140,7 @@ int main()
             if (totalRecv >= inputMsg.size())
             {
                 std::cout << "client: recv msg: " << recvMsg << std::endl;
-                break;
+                continue;
             }
         }
     }

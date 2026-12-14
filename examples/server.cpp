@@ -2,6 +2,8 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <cerrno>
 #include <cstdio>
 #include <iostream>
 
@@ -69,12 +71,6 @@ int main()
         &clientAddrLen
     );
 
-    int kernelRecvBufferSize = 0;
-    socklen_t len = sizeof(kernelRecvBufferSize);
-    getsockopt(connectionFd, SOL_SOCKET, SO_RCVBUF, &kernelRecvBufferSize, &len);
-    std::cout << "Kernel Receive buffer size: "
-          << kernelRecvBufferSize << std::endl;
-
     if (connectionFd == -1)
     {
         perror("accept");
@@ -83,6 +79,12 @@ int main()
     }
     std::cout << "Client connect success, connectionFd = "
     << connectionFd << std::endl;
+    // print Kernel recv buffer size
+    int kernelRecvBufferSize = 0;
+    socklen_t len = sizeof(kernelRecvBufferSize);
+    getsockopt(connectionFd, SOL_SOCKET, SO_RCVBUF, &kernelRecvBufferSize, &len);
+    std::cout << "Kernel Receive buffer size: "
+          << kernelRecvBufferSize << std::endl;
 
     // step 5: 从 clientAddr 中解析客户端 IP 和 port
     char clientIP[INET_ADDRSTRLEN] {};
@@ -105,25 +107,56 @@ int main()
     std::cout << "clientIP =" << clientIP << std::endl;
     std::cout << "clientPort = " << clientPort << std::endl;
 
-    // recv() / send()
-    // recv 一条消息，然后原样发送出去。
+    // set Nonblocking
+    int flags = fcntl(connectionFd, F_GETFL, 0);
+    if (flags == -1)
+    {
+        perror("fcntl F_GETFL");
+        close(listenFd);
+        close(connectionFd);
+        return 1;
+    }
+    int ret = fcntl(connectionFd, F_SETFL, flags | O_NONBLOCK);
+    if (ret == -1)
+    {
+        perror("fcntl F_SETFL");
+        close(listenFd);
+        close(connectionFd);
+        return 1;
+    }
+
+    // step 6: recv() / send()
+    // recv 一批字节，然后原样发送出去。
     char buffer[1024];
     while (true)
     {
-        // recv()是阻塞接收
-        size_t recvSize = recv(connectionFd,
+        // recv()默认是阻塞接收， 设置NON-blocking后是非阻塞接收
+        ssize_t recvSize = recv(connectionFd,
             buffer,
             sizeof(buffer),
             0
         );
         if (recvSize == -1)
         {
-            perror("recv");
-            break;
+            // 由于设置了NON-blocking，因此 -1 可能不是代表错误
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+            {
+                // 当前没有数据可读
+                std::cout << "no data available" << std::endl;
+                sleep(1);
+                continue;
+            }
+            else
+            {
+                // 需要进一步判断和处理的错误
+                perror("recv");
+                break;
+            }
         }
         if (recvSize == 0)
         {
-            std::cout << "client is close, leave the recv loop now." << std::endl;
+            // 对端关闭发送方向
+            std::cout << "client-side is close, leave the recv loop now." << std::endl;
             break;
         }
         if (recvSize > 0)
@@ -162,7 +195,7 @@ int main()
                 totalSend += sendSize;
                 if (sendSize == bufferRemainSize)
                 {
-                    std::cout << "All the recv had been sended" << std::endl;
+                    std::cout << "All received data has been sended" << std::endl;
                     break;
                 }
                 std::cout << "partial send, bufferRemainSize = "
