@@ -1,9 +1,12 @@
+#include <sys/errno.h>
+#include <sys/poll.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <cerrno>
+#include <poll.h>
 #include <cstdio>
 #include <iostream>
 
@@ -125,81 +128,118 @@ int main()
         return 1;
     }
 
+    // create pollfd
+    struct pollfd pfd{};
+    pfd.fd = connectionFd;
+    pfd.events = POLLIN;
+
     // step 6: recv() / send()
     // recv 一批字节，然后原样发送出去。
     char buffer[1024];
     while (true)
     {
-        // recv()默认是阻塞接收， 设置NON-blocking后是非阻塞接收
-        ssize_t recvSize = recv(connectionFd,
-            buffer,
-            sizeof(buffer),
-            0
-        );
-        if (recvSize == -1)
+        int pollRet = poll(&pfd, 1, -1);
+
+        if (pollRet == -1)
         {
-            // 由于设置了NON-blocking，因此 -1 可能不是代表错误
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
+            if (errno == EINTR)
             {
-                // 当前没有数据可读
-                std::cout << "no data available" << std::endl;
-                sleep(1);
+                // 当 errno == EINTR，可以重新调用 poll()
                 continue;
             }
             else
             {
-                // 需要进一步判断和处理的错误
-                perror("recv");
-                break;
+                // poll()调用失败
+                perror("poll");
+                close(connectionFd);
+                close(listenFd);
+                return 1;
             }
         }
-        if (recvSize == 0)
+
+        if ((pfd.revents & POLLNVAL) || (pfd.revents & POLLERR))
         {
-            // 对端关闭发送方向
-            std::cout << "client-side is close, leave the recv loop now." << std::endl;
-            break;
+            std::cerr << "poll revent = POLLNVAL | POLLERR" << std::endl;
+            close(connectionFd);
+            close(listenFd);
+            return 1;
         }
-        if (recvSize > 0)
+
+        if ((pfd.revents & POLLIN) || (pfd.revents & POLLHUP))
         {
-            // print
-            std::cout << "recv size = " << recvSize << std::endl;
-            std::cout.write(buffer, recvSize);
-            std::cout << std::endl;
+        // poll()通知可读时，才进行下一步的 recv().
 
-            // echo
-            size_t totalSend = 0;
-            while(totalSend < recvSize)
+            // recv()默认是阻塞接收， 设置NON-blocking后是非阻塞接收
+            ssize_t recvSize = recv(connectionFd,
+                buffer,
+                sizeof(buffer),
+                0
+            );
+            if (recvSize == -1)
             {
-                ssize_t bufferRemainSize = recvSize - totalSend;
-                ssize_t sendSize = send(
-                    connectionFd,
-                    buffer + totalSend,
-                    bufferRemainSize,
-                    0
-                );
-                if (sendSize == -1)
+                // 由于设置了NON-blocking，因此 -1 可能不是代表错误
+                if (errno == EAGAIN || errno == EWOULDBLOCK)
                 {
-                    perror("send");
-                    close(connectionFd);
-                    close(listenFd);
-                    return 1;
+                    // 当前没有数据可读
+                    std::cout << "no data available" << std::endl;
+                    // sleep(1);
+                    continue;
                 }
-                if (sendSize == 0)
+                else
                 {
-                    std::cout << "send size = 0" << std::endl;
-                    close(connectionFd);
-                    close(listenFd);
-                    return 1;
-                }
-
-                totalSend += sendSize;
-                if (sendSize == bufferRemainSize)
-                {
-                    std::cout << "All received data has been sended" << std::endl;
+                    // 需要进一步判断和处理的错误
+                    perror("recv");
                     break;
                 }
-                std::cout << "partial send, bufferRemainSize = "
-                << bufferRemainSize - sendSize << std::endl;
+            }
+            if (recvSize == 0)
+            {
+                // 对端关闭发送方向
+                std::cout << "client-side is close, leave the recv loop now." << std::endl;
+                break;
+            }
+            if (recvSize > 0)
+            {
+                // print
+                std::cout << "recv size = " << recvSize << std::endl;
+                std::cout.write(buffer, recvSize);
+                std::cout << std::endl;
+
+                // echo
+                size_t totalSend = 0;
+                while(totalSend < recvSize)
+                {
+                    ssize_t bufferRemainSize = recvSize - totalSend;
+                    ssize_t sendSize = send(
+                        connectionFd,
+                        buffer + totalSend,
+                        bufferRemainSize,
+                        0
+                    );
+                    if (sendSize == -1)
+                    {
+                        perror("send");
+                        close(connectionFd);
+                        close(listenFd);
+                        return 1;
+                    }
+                    if (sendSize == 0)
+                    {
+                        std::cout << "send size = 0" << std::endl;
+                        close(connectionFd);
+                        close(listenFd);
+                        return 1;
+                    }
+
+                    totalSend += sendSize;
+                    if (sendSize == bufferRemainSize)
+                    {
+                        std::cout << "All received data has been sended" << std::endl;
+                        break;
+                    }
+                    std::cout << "partial send, bufferRemainSize = "
+                    << bufferRemainSize - sendSize << std::endl;
+                }
             }
         }
     }
